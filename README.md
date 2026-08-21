@@ -1,6 +1,6 @@
 # edusync-agente-llm
 
-Agente con **tool calling** para responder preguntas en lenguaje natural sobre el sistema **EduSync**. Usa [Ollama](https://ollama.com/) como proveedor local (modelo fijado `llama3.1:8b`, nunca `latest`) **únicamente para decidir qué herramienta llamar**: la respuesta final que ve el usuario siempre la construye el código con plantillas (nunca la redacta el modelo).
+Agente con **tool calling multipaso (ReAct)** para responder preguntas en lenguaje natural sobre el sistema **EduSync**. Usa [Ollama](https://ollama.com/) como proveedor local (modelo fijado `llama3.1:8b`, nunca `latest`). En el camino `LLM` el modelo puede **encadenar varias herramientas** (pensar → actuar → observar → repetir) hasta responder; el camino `KEYWORD` sigue resolviendo con plantillas de código sin llamar al modelo.
 
 El agente es **completamente independiente** del backend Java de EduSync: no comparte código, no conoce sus entidades ni su base de datos. Se comunica con él **exclusivamente vía su API REST** (`http://localhost:8080`), y descubre dinámicamente qué "herramientas" puede usar leyendo el spec OpenAPI que EduSync expone en `GET /v3/api-docs`.
 
@@ -38,10 +38,10 @@ KEYWORD   ¿IA_HABILITADA?
    Respuesta en español + camino + herramienta + fuente
 ```
 
-1. **Camino `KEYWORD`**: `agente/catalogo_keywords.py` busca palabras clave exactas (`activos`, `inactivos`, `profesor`, `admin`, ...) en la pregunta. Si hay match, se ejecuta la herramienta directo — **cero turnos de modelo**.
-2. **Camino `LLM`**: si no hay match de catálogo y `IA_HABILITADA=true`, se le pregunta a Ollama qué herramienta usar (nunca que redacte texto). Si el modelo pide una herramienta desconocida, se le da otra oportunidad (hasta `AGENTE_MAX_TURNOS`). Si el modelo decide que ninguna herramienta aplica, se devuelve el mensaje de fuera de alcance.
+1. **Camino `KEYWORD`**: `agente/catalogo_keywords.py` busca frases concretas (`lista de profesores`, `lista de cursos`, `usuarios activos`, `gestiones escolares`, …) y llama la tool de listado correspondiente **sin modelo**. No incluye tools que exigen `{id}` (asignaciones, periodos, paralelos): esas van a ReAct.
+2. **Camino `LLM` (ReAct multipaso)**: si no hay match de catálogo y `IA_HABILITADA=true`, Ollama puede pedir una o más tools, recibir el resultado, pedir otra (ej. gestiones → periodos) y al final redactar en español. Tope: `AGENTE_MAX_TURNOS`. Si el modelo no escribe texto tras usar tools, se usa el formateador por código con el último resultado. Si no usa ninguna tool, mensaje de fuera de alcance.
 3. **Camino `NINGUNO`**: si no hay match de catálogo y `IA_HABILITADA=false` (o EduSync no está disponible), se responde de inmediato sin tocar a Ollama.
-4. En cualquier camino que termine en una herramienta, **`EjecutorTools`** la ejecuta contra EduSync vía **`ClienteEduSync`** (JWT automático), y **`agente/formateador_respuestas.py`** convierte el JSON crudo en una oración en español — **por código, nunca por el LLM**.
+4. **`EjecutorTools`** ejecuta cada tool contra EduSync vía **`ClienteEduSync`** (JWT automático). El camino `KEYWORD` siempre formatea con **`formateador_respuestas.py`**.
 
 Cada respuesta (`RespuestaAgente`) incluye:
 
@@ -166,7 +166,7 @@ Con el catálogo de usuarios (`activo`, `rol=PROFESOR`, `rol=ADMIN`) como base, 
 |---|---|---|---|
 | 1 | `"Dame los usuarios activos"` / `"Lista de profesores"` | `KEYWORD` | El catálogo de palabras clave resuelve sin gastar turnos de modelo. |
 | 2 | `"¿Cuántas matrículas hay este semestre en el curso de matemáticas?"` | `LLM` → fuera de alcance | Cursos/matrículas no tienen herramienta disponible; el modelo elige **no** llamar a ninguna, y el código responde con la lista de lo que sí puede hacer (nunca inventa una respuesta). |
-| 3 | `"¿Existe un usuario llamado Fabian en el sistema?"` | `LLM` → `get_api_v1_usuarios` | Sin match de catálogo, el modelo elige la herramienta correcta, pero el texto final ("Usuarios encontrados: ...") lo arma el código, no el modelo. |
+| 3 | `"¿Existe un usuario llamado Fabian en el sistema?"` / `"periodos abiertos gestión 2026"` | `LLM` ReAct | Multipaso: el modelo encadena tools (usuarios; o gestiones → periodos) y responde con los datos. |
 | 4 | Cualquier pregunta fuera del catálogo, con `IA_HABILITADA=false` | `NINGUNO` | Con la IA apagada, ni se intenta llamar a Ollama: se responde de inmediato que no se puede resolver, listando las herramientas disponibles. El catálogo (camino `KEYWORD`) sigue funcionando igual. |
 
 Para probar el escenario 4 manualmente:

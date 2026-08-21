@@ -31,7 +31,13 @@ class EjecutorTools:
             return json.dumps({"error": "herramienta no disponible"}, ensure_ascii=False)
 
         path, argumentos_restantes = self._sustituir_parametros_de_path(herramienta, llamada.argumentos)
-        body, params = self._separar_body_y_query(herramienta.metodo_http, argumentos_restantes)
+        nombres_validos = {p.nombre for p in herramienta.parametros}
+        # Solo envia args que existen en el schema OpenAPI (el LLM a veces inventa 'anio', etc.)
+        argumentos_filtrados = {k: v for k, v in argumentos_restantes.items() if k in nombres_validos}
+        ignorados = set(argumentos_restantes) - set(argumentos_filtrados)
+        if ignorados:
+            logger.info("Argumentos ignorados (no estan en el schema): %s", sorted(ignorados))
+        body, params = self._separar_body_y_query(herramienta.metodo_http, argumentos_filtrados)
 
         logger.info("Ejecutando herramienta: %s", herramienta.nombre)
         try:

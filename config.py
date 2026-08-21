@@ -22,10 +22,10 @@ class Settings(BaseSettings):
     # rompe la reproducibilidad de los 4 escenarios de la demo.
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "llama3.1:8b"
-    ollama_timeout_seconds: int = 120
+    ollama_timeout_seconds: int = 180
 
     # Agente
-    agente_max_turnos: int = 5
+    agente_max_turnos: int = 8
     agente_log_level: str = "INFO"
 
     # Feature flag: apaga por completo el camino LLM (escenario 4 de la tarea).

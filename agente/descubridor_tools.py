@@ -116,11 +116,18 @@ class DescubridorTools:
             if parametro.get("in") not in ("query", "path"):
                 continue
             schema = parametro.get("schema", {}) or {}
+            descripcion = parametro.get("description", "") or ""
+            # Ayuda al LLM: los {id} de path son UUIDs de respuestas previas, no anios/nombres.
+            if parametro.get("in") == "path" and parametro.get("name") == "id":
+                aviso = "UUID obtenido de una listado/detalle previo; nunca un anio ni un nombre."
+                descripcion = f"{descripcion} {aviso}".strip() if descripcion else aviso
+            if parametro.get("name") == "q" and not descripcion:
+                descripcion = "Texto de busqueda (nombre, anio, etc.)."
             parametros.append(
                 ParametroHerramienta(
                     nombre=parametro["name"],
                     tipo=schema.get("type", "string"),
-                    descripcion=parametro.get("description", ""),
+                    descripcion=descripcion,
                     requerido=bool(parametro.get("required", False)),
                 )
             )
