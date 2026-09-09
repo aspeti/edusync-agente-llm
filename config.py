@@ -33,5 +33,10 @@ class Settings(BaseSettings):
     # cualquier pregunta que no matchee el catalogo cae en "no se responder".
     ia_habilitada: bool = True
 
+    # Feature flag MCP: si es true, el descubrimiento y la ejecucion de tools
+    # del camino LLM/KEYWORD van por servidor MCP (stdio). Los resolutores
+    # compuestos siguen usando ClienteEduSync directo.
+    mcp_habilitado: bool = False
+
 
 settings = Settings()

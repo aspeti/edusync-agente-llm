@@ -49,6 +49,21 @@ Cada respuesta (`RespuestaAgente`) incluye:
 - `herramientas_usadas` y `fuente` (ej. `GET /api/v1/usuarios`): de dónde salió el dato.
 - `turnos`: cuántos turnos de modelo se gastaron (0 en `KEYWORD` y `NINGUNO`).
 
+### MCP (opcional)
+
+Con `MCP_HABILITADO=true`, el descubrimiento y la ejecución de tools van por un **servidor MCP** (`python -m agente.servidor_mcp`) en stdio, el agente no importa la lógica HTTP; solo habla `list_tools` / `call_tool`.
+
+```bash
+# Inspeccionar el servidor
+npx @modelcontextprotocol/inspector python -m agente.servidor_mcp
+
+# Usar el agente con MCP
+# En .env: MCP_HABILITADO=true
+python main.py "lista de profesores"
+```
+
+Con `MCP_HABILITADO=false` (default) el comportamiento sigue siendo OpenAPI local (`DescubridorTools` + `EjecutorTools`).
+
 ### Reglas de seguridad del descubrimiento de herramientas
 
 Solo se exponen al LLM endpoints que sean:
@@ -72,16 +87,21 @@ edusync-agente-llm/
 ├── config.py                     # variables de entorno (pydantic-settings)
 ├── agente/
 │   ├── catalogo_keywords.py      # camino KEYWORD: palabras clave -> herramienta + args fijos
-│   ├── cliente_edusync.py        # HTTP client hacia EduSync (autenticación + llamadas)
+│   ├── cliente_edusync.py        # HTTP client hacia EduSync (JWT + REST)
+│   ├── cliente_mcp.py            # cliente MCP (list_tools / call_tool)
+│   ├── servidor_mcp.py           # servidor MCP stdio (tools desde OpenAPI)
 │   ├── descubridor_tools.py      # lee /v3/api-docs y genera tool definitions para Ollama
 │   ├── ejecutor_tools.py         # recibe una LlamadaHerramienta y llama al endpoint real
 │   ├── formateador_respuestas.py # arma el texto final por código (nunca el LLM)
+│   ├── resolutores_compuestos.py # multipaso en código (ej. estudiantes por curso)
 │   ├── loop_agente.py            # decide el camino (KEYWORD/LLM/NINGUNO) y orquesta
 │   └── modelos.py                # modelos Pydantic internos del agente
 └── tests/
     ├── test_catalogo_keywords.py     # tests del catálogo de keywords
+    ├── test_cliente_mcp.py           # tests de parseo MCP
     ├── test_descubridor.py           # tests del generador de tools desde OpenAPI
     ├── test_formateador_respuestas.py # tests de las plantillas de respuesta
+    ├── test_resolutores_compuestos.py # tests del resolutor estudiantes/curso
     └── test_loop_agente.py           # tests del loop (KEYWORD/LLM/NINGUNO) con mocks
 ```
 
@@ -126,6 +146,7 @@ cp .env.example .env
 | `AGENTE_MAX_TURNOS` | Máximo de turnos modelo↔herramienta antes de abortar (solo aplica al camino `LLM`) | `5` |
 | `AGENTE_LOG_LEVEL` | Nivel de logging | `INFO` |
 | `IA_HABILITADA` | Feature flag: si es `false`, se apaga por completo el camino `LLM`. Solo el catálogo de keywords puede responder; el resto cae en "no puedo responder eso" sin tocar a Ollama | `true` |
+| `MCP_HABILITADO` | Si es `true`, tools vía servidor MCP stdio (`agente.servidor_mcp`) | `false` |
 
 **Nunca commitees el `.env` real** (ya está en `.gitignore`).
 

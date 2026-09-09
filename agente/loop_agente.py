@@ -24,6 +24,11 @@ from agente.resolutores_compuestos import (
     resolver_estudiantes_por_curso_paralelo,
 )
 
+try:
+    from agente.cliente_mcp import ConexionMCP, EjecutorMCP
+except ModuleNotFoundError:  # pragma: no cover
+    ConexionMCP = None  # type: ignore[misc, assignment]
+    EjecutorMCP = None  # type: ignore[misc, assignment]
 logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = (
@@ -72,6 +77,7 @@ class LoopAgente:
         max_turnos: int = 5,
         timeout_seconds: float = 120.0,
         ia_habilitada: bool = True,
+        conexion_mcp: ConexionMCP | None = None,
     ):
         self._cliente_edusync = cliente_edusync
         self._ollama_base_url = ollama_base_url.rstrip("/")
@@ -79,6 +85,18 @@ class LoopAgente:
         self._max_turnos = max_turnos
         self._timeout_seconds = timeout_seconds
         self._ia_habilitada = ia_habilitada
+        self._conexion_mcp = conexion_mcp
+
+    async def _obtener_herramientas_y_ejecutor(self) -> tuple[list[HerramientaLlm], Any]:
+        """Descubre tools por OpenAPI local o por MCP, segun haya conexion MCP."""
+        if self._conexion_mcp is not None:
+            if EjecutorMCP is None:
+                raise RuntimeError("conexion MCP activa pero el paquete 'mcp' no esta disponible")
+            herramientas = await self._conexion_mcp.descubrir_herramientas()
+            return herramientas, EjecutorMCP(self._conexion_mcp, herramientas)
+
+        herramientas = await DescubridorTools(self._cliente_edusync).descubrir()
+        return herramientas, EjecutorTools(self._cliente_edusync, herramientas)
 
     async def consultar(self, pregunta: str) -> RespuestaAgente:
         """Responde una pregunta en lenguaje natural, mostrando siempre el camino usado.
@@ -88,11 +106,11 @@ class LoopAgente:
         con un mensaje de error claro.
         """
         try:
-            herramientas = await DescubridorTools(self._cliente_edusync).descubrir()
+            herramientas, ejecutor = await self._obtener_herramientas_y_ejecutor()
         except Exception as exc:  # noqa: BLE001 - se traduce a respuesta controlada
-            logger.error("No se pudieron descubrir herramientas de EduSync: %s", exc)
+            logger.error("No se pudieron descubrir herramientas: %s", exc)
             return RespuestaAgente(
-                respuesta=f"No se pudo conectar con EduSync: {exc}",
+                respuesta=f"No se pudo conectar con EduSync/MCP: {exc}",
                 herramientas_usadas=[],
                 turnos=0,
                 camino="NINGUNO",
@@ -100,7 +118,6 @@ class LoopAgente:
             )
 
         mapa_herramientas = {h.nombre: h for h in herramientas}
-        ejecutor = EjecutorTools(self._cliente_edusync, herramientas)
 
         # --- Resolutor compuesto (codigo): estudiantes de un curso+paralelo ---
         deteccion = detectar_estudiantes_por_curso_paralelo(pregunta)
@@ -154,7 +171,7 @@ class LoopAgente:
         pregunta: str,
         herramientas: list[HerramientaLlm],
         mapa_herramientas: dict[str, HerramientaLlm],
-        ejecutor: EjecutorTools,
+        ejecutor: Any,
     ) -> RespuestaAgente:
         """Bucle ReAct: tool -> observacion -> otra llamada al modelo, hasta texto final."""
         tools_ollama = DescubridorTools.a_formato_ollama(herramientas)
@@ -293,7 +310,7 @@ class LoopAgente:
     async def _resolver_con_herramienta(
         herramienta: HerramientaLlm,
         argumentos: dict[str, Any],
-        ejecutor: EjecutorTools,
+        ejecutor: Any,
         camino: str,
         turnos: int,
     ) -> RespuestaAgente:

@@ -5,6 +5,9 @@ Modo CLI:
 
 Modo servidor FastAPI:
     uvicorn main:app --reload --port 8090
+
+MCP (opcional, MCP_HABILITADO=true):
+    Las tools se descubren/ejecutan via `python -m agente.servidor_mcp`.
 """
 import asyncio
 import logging
@@ -18,6 +21,12 @@ from agente.cliente_edusync import ClienteEduSync, EduSyncNoDisponibleError
 from agente.descubridor_tools import DescubridorTools
 from agente.loop_agente import LoopAgente
 from config import settings
+
+# Import diferido: sin el paquete `mcp` el API sigue funcionando si MCP_HABILITADO=false.
+try:
+    from agente.cliente_mcp import ConexionMCP
+except ModuleNotFoundError:  # pragma: no cover - entorno sin dependencia mcp
+    ConexionMCP = None  # type: ignore[misc, assignment]
 
 logging.basicConfig(
     level=getattr(logging, settings.agente_log_level.upper(), logging.INFO),
@@ -34,7 +43,9 @@ def _crear_cliente_edusync() -> ClienteEduSync:
     )
 
 
-def _crear_loop_agente(cliente: ClienteEduSync) -> LoopAgente:
+def _crear_loop_agente(
+    cliente: ClienteEduSync, conexion_mcp: ConexionMCP | None = None
+) -> LoopAgente:
     return LoopAgente(
         cliente_edusync=cliente,
         ollama_base_url=settings.ollama_base_url,
@@ -42,6 +53,7 @@ def _crear_loop_agente(cliente: ClienteEduSync) -> LoopAgente:
         max_turnos=settings.agente_max_turnos,
         timeout_seconds=settings.ollama_timeout_seconds,
         ia_habilitada=settings.ia_habilitada,
+        conexion_mcp=conexion_mcp,
     )
 
 
@@ -52,20 +64,35 @@ def _crear_loop_agente(cliente: ClienteEduSync) -> LoopAgente:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Autentica contra EduSync al arrancar y reutiliza el mismo cliente durante toda la vida del proceso."""
+    """Autentica EduSync y, si MCP_HABILITADO, abre la sesion MCP."""
     cliente = _crear_cliente_edusync()
+    conexion_mcp: ConexionMCP | None = None
     try:
         await cliente.autenticar()
     except EduSyncNoDisponibleError as exc:
         logger.error(str(exc))
-    except Exception as exc:  # noqa: BLE001 - solo se loguea, el servidor sigue arrancando
+    except Exception as exc:  # noqa: BLE001
         logger.error("No se pudo autenticar contra EduSync al arrancar: %s", exc)
 
+    if settings.mcp_habilitado:
+        if ConexionMCP is None:
+            logger.error("MCP_HABILITADO=true pero falta el paquete 'mcp' en el venv")
+        else:
+            try:
+                conexion_mcp = await ConexionMCP().abrir()
+                logger.info("MCP habilitado: tools via servidor stdio")
+            except Exception as exc:  # noqa: BLE001
+                logger.error("No se pudo abrir MCP (se usara OpenAPI local): %s", exc)
+                conexion_mcp = None
+
     app.state.cliente_edusync = cliente
-    app.state.loop_agente = _crear_loop_agente(cliente)
+    app.state.conexion_mcp = conexion_mcp
+    app.state.loop_agente = _crear_loop_agente(cliente, conexion_mcp)
 
     yield
 
+    if conexion_mcp is not None:
+        await conexion_mcp.cerrar()
     await cliente.cerrar()
 
 
@@ -94,7 +121,15 @@ async def consultar(entrada: PreguntaEntrada) -> RespuestaSalida:
 
 @app.get("/herramientas")
 async def listar_herramientas() -> list[dict]:
-    """Devuelve las herramientas descubiertas actualmente desde el Swagger de EduSync (debug)."""
+    """Devuelve las herramientas (via MCP si esta activo, si no via OpenAPI)."""
+    conexion_mcp: ConexionMCP | None = getattr(app.state, "conexion_mcp", None)
+    if conexion_mcp is not None:
+        try:
+            herramientas = await conexion_mcp.descubrir_herramientas()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=503, detail=f"MCP no disponible: {exc}") from exc
+        return [herramienta.model_dump() for herramienta in herramientas]
+
     cliente: ClienteEduSync = app.state.cliente_edusync
     try:
         herramientas = await DescubridorTools(cliente).descubrir()
@@ -110,17 +145,29 @@ async def listar_herramientas() -> list[dict]:
 
 async def _ejecutar_cli(pregunta: str) -> None:
     cliente = _crear_cliente_edusync()
+    conexion_mcp: ConexionMCP | None = None
     try:
         await cliente.autenticar()
     except EduSyncNoDisponibleError as exc:
         print(str(exc))
         return
-    except Exception as exc:  # noqa: BLE001 - mensaje claro para el usuario de CLI
+    except Exception as exc:  # noqa: BLE001
         print(f"No se pudo autenticar contra EduSync: {exc}")
         return
 
+    if settings.mcp_habilitado:
+        if ConexionMCP is None:
+            print("MCP_HABILITADO=true pero falta el paquete 'mcp' en el venv")
+        else:
+            try:
+                conexion_mcp = await ConexionMCP().abrir()
+                print("(MCP habilitado: tools via servidor stdio)")
+            except Exception as exc:  # noqa: BLE001
+                print(f"No se pudo abrir MCP, se usa OpenAPI local: {exc}")
+                conexion_mcp = None
+
     try:
-        loop_agente = _crear_loop_agente(cliente)
+        loop_agente = _crear_loop_agente(cliente, conexion_mcp)
         resultado = await loop_agente.consultar(pregunta)
         print(f"\nPregunta: {pregunta}")
         print(f"Camino: {resultado.camino}")
@@ -131,6 +178,8 @@ async def _ejecutar_cli(pregunta: str) -> None:
         print(f"Respuesta: {resultado.respuesta}")
         print(f"(turnos de modelo usados: {resultado.turnos})\n")
     finally:
+        if conexion_mcp is not None:
+            await conexion_mcp.cerrar()
         await cliente.cerrar()
 
 
